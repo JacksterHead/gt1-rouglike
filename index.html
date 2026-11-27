@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>GT1 Roguelike</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0d12; color: #eef0f4;
+    font: 15px/1.4 system-ui, sans-serif; }
+  [hidden] { display: none !important; }
+  #start { max-width: 460px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 26px; margin: 0 0 8px; color: #ffd23f; }
+  label { display: block; margin: 14px 0; }
+  input { display: block; width: 100%; margin-top: 6px; padding: 10px; font-size: 16px;
+    background: #171a23; color: inherit; border: 1px solid #333a4a; border-radius: 8px; }
+  button { display: block; width: 100%; margin: 8px 0; padding: 12px; font: inherit; font-weight: 600;
+    color: #111; background: #ffd23f; border: 0; border-radius: 8px; touch-action: manipulation; }
+  button.alt { background: #2a3040; color: #eef0f4; }
+  button:disabled { opacity: .4; }
+  #stage { position: fixed; inset: 0; background: #000; }
+  #gamewrap { position: absolute; inset: 0; }
+  #game { width: 100%; height: 100%; }
+  #curses { position: absolute; z-index: 20000; pointer-events: none; }
+  #curses div { position: absolute; background: #000; }
+  #curses div.fog { background: rgba(200, 200, 200, .72); }
+  #pill { position: absolute; z-index: 20002; top: max(4px, env(safe-area-inset-top)); left: 50%;
+    transform: translateX(-50%); width: auto; margin: 0; padding: 7px 14px; font-size: 13px;
+    white-space: nowrap; border: 2px solid #000; }
+  #rotate { position: absolute; z-index: 20001; left: 0; right: 0; bottom: 8%; text-align: center;
+    pointer-events: none; text-shadow: 0 0 4px #000, 0 0 4px #000; font-weight: 700; }
+  #panel { position: absolute; z-index: 20003; top: 0; bottom: 0; right: 0; width: min(100%, 440px);
+    overflow-y: auto; -webkit-overflow-scrolling: touch; background: rgba(11, 13, 18, .97);
+    padding: 12px 16px 40px; padding-right: max(16px, env(safe-area-inset-right)); }
+  .head { font-weight: 700; color: #ffd23f; }
+  .muted { color: #a8b0c0; }
+  .note { margin: 8px 0; white-space: pre-line; }
+  .card { border: 1px solid #333a4a; border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+  .card p { margin: 2px 0; }
+  .curse { color: #ff8a7a; }
+</style>
+</head>
+<body>
+
+<section id="start">
+  <h1>GT1 Roguelike</h1>
+  <p>Play Gran Turismo as a roguelike. Load a disc image of your own copy.
+     The emulator opens the file on this device.</p>
+  <label>Disc image (.chd or .pbp use the least memory)
+    <input type="file" id="disc"></label>
+  <label>PS1 BIOS (optional)
+    <input type="file" id="bios"></label>
+  <button id="boot" disabled>Start emulator</button>
+  <p id="bootmsg" class="muted"></p>
+</section>
+
+<main id="stage" hidden>
+  <div id="gamewrap"><div id="game"></div></div>
+  <div id="curses"></div>
+  <div id="rotate" hidden>Turn your phone sideways to race</div>
+  <button id="pill" hidden>RUN</button>
+  <aside id="panel" hidden></aside>
+</main>
+
+<script>
+"use strict";
+const EJS_PATH = "https://cdn.emulatorjs.org/stable/data/";
+const MAX_MONEY = 999999999;
+
+/* ---------------- game data ---------------- */
+const ev = (name, need, open, tracks) => ({ name, need, open, tracks });
+const EVENTS = {
+  1: [
+    ev("Sunday Cup", "any car", true, ["Autumn Ring Mini", "High Speed Ring", "Grand Valley East"]),
+    ev("FF Challenge", "front-wheel drive", false, ["Deep Forest (reverse)", "Grand Valley East", "SS Route 11"]),
+    ev("FR Challenge", "front engine, rear drive", false, ["Grand Valley East (reverse)", "Deep Forest", "Grand Valley (reverse)"]),
+    ev("4WD Challenge", "four-wheel drive", false, ["Trial Mountain (reverse)", "Grand Valley", "SS Route 5 (reverse)"]),
+    ev("Lightweight Sports Battle", "lightweight car", false, ["Autumn Ring Mini (reverse)", "Clubman Stage R5", "Deep Forest (reverse)"]),
+  ],
+  2: [
+    ev("Clubman Cup", "any car", true, ["Autumn Ring", "Clubman Stage R5", "Trial Mountain"]),
+    ev("Gran Turismo Cup", "any car", true, ["Grand Valley", "Deep Forest", "SS Route 5", "Trial Mountain"]),
+    ev("Megaspeed Cup", "any car", true, ["High Speed Ring", "Test Course", "High Speed Ring (reverse)"]),
+    ev("US-Japan Championship", "American or Japanese car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
+    ev("UK-Japan Championship", "British or Japanese car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
+    ev("UK-US Championship", "British or American car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
+    ev("Normal Car World Speed", "untuned car", false, ["Autumn Ring Mini (reverse)", "Grand Valley East (reverse)", "SS Route 11 (reverse)"]),
+  ],
+  3: [
+    ev("GT World Cup", "any car", true, ["High Speed Ring", "Trial Mountain", "Grand Valley", "SS Route 5", "Deep Forest", "SS Route 11"]),
+    ev("Hard-Tuned Car Contest", "no race-modified or special cars", false, ["High Speed Ring (reverse)", "Grand Valley (reverse)", "Autumn Ring (reverse)"]),
+  ],
+};
+const BOSSES = { 1: "Sunday Cup", 2: "Gran Turismo Cup", 3: "GT World Cup" };
+const R = tier => ({ tier }), B = tier => ({ tier, boss: true });
+const PLANS = {
+  B:  [R(1), R(1), B(1), R(1), R(1), B(1)],
+  A:  [R(1), R(1), R(1), B(1), R(2), R(2), R(2), B(2)],
+  IA: [R(1), R(1), R(1), B(1), R(2), R(2), B(2), R(3), R(3), B(3)],
+};
+const DRIVERS = [
+  { name: "Privateer", money: 12000, lives: 3 },
+  { name: "Trust Fund", money: 25000, lives: 2 },
+  { name: "Scrapper", money: 8000, lives: 4 },
+];
+const MAKERS = ["Toyota", "Nissan", "Honda", "Mazda", "Mitsubishi", "Subaru"];
+const CURSES = {
+  mirror:  { name: "Smashed Mirror", text: "top centre of the picture blacked out", mult: 1.2, boxes: [[28, 0, 44, 20]] },
+  dash:    { name: "Dead Dashboard", text: "bottom of the picture blacked out", mult: 1.5, boxes: [[0, 76, 100, 24]] },
+  tunnel:  { name: "Tunnel Vision", text: "picture sides blacked out", mult: 1.6, boxes: [[0, 0, 18, 100], [82, 0, 18, 100]] },
+  fog:     { name: "Fog Bank", text: "haze across the horizon", mult: 1.8, boxes: [[0, 32, 100, 18]], cls: "fog" },
+  roof:    { name: "Low Roof", text: "top 30% blacked out", mult: 1.7, boxes: [[0, 0, 100, 30]] },
+  chase:   { name: "TV Contract", text: "[honour] chase camera only", mult: 1.1 },
+  bumper:  { name: "Helmet Cam", text: "[honour] in-car camera only", mult: 1.2 },
+  handb:   { name: "Cut Cable", text: "[honour] no handbrake", mult: 1.1 },
+  noparts: { name: "Parts Strike", text: "[honour] buy no parts before this race", mult: 1.4 },
+  fee:     { name: "Entry Fee", text: "pay 1,000 x tier to start", mult: 1.5, fee: true },
+};
+const RELICS = {
+  spare:     { name: "Spare Chassis", text: "+1 life" },
+  sponsor:   { name: "Title Sponsor", text: "+25% win bonus (stacks)" },
+  insurance: { name: "Insurance Policy", text: "repair bills halved", unique: true },
+  tow:       { name: "Tow Truck", text: "next lost race costs no life" },
+  wipe:      { name: "Visor Tear-off", text: "remove screen curses for one race" },
+  reroll:    { name: "Scout Report", text: "reroll one set of offers" },
+  bank:      { name: "Savings Account", text: "5% interest per race survived (max 2,000)", unique: true },
+  waiver:    { name: "Fee Waiver", text: "entry fees are free", unique: true },
+  cash:      { name: "Cash Drop", text: "+5,000 credits now" },
+};
+const BASE_BONUS = { 1: 3000, 2: 7000, 3: 12000 };
+
+/* ---------------- storage ---------------- */
+let S = { phase: "calibrate", best: 0, note: "" };
+let discKey = "", clean = null, progress = null;
+const $ = id => document.getElementById(id);
+
+function saveRun() {
+  try { localStorage.setItem("gt1rl:" + discKey, JSON.stringify(S)); } catch (e) {}
+}
+function loadRun() {
+  try {
+    const d = JSON.parse(localStorage.getItem("gt1rl:" + discKey));
+    if (d && d.phase) S = d;
+  } catch (e) {}
+}
+function db() {
+  return new Promise((ok, no) => {
+    const q = indexedDB.open("gt1-roguelike", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("states");
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => no(q.error);
+  });
+}
+async function dbDo(mode, fn) {
+  try {
+    const d = await db();
+    return await new Promise((ok, no) => {
+      const tx = d.transaction("states", mode), q = fn(tx.objectStore("states"));
+      tx.oncomplete = () => ok(q.result);
+      tx.onerror = tx.onabort = () => no(tx.error);
+    });
+  } catch (e) {
+    if (mode === "readwrite") S.note = "This browser would not store the save. It lasts until you close the page.";
+    return null;
+  }
+}
+const putState = (slot, v) => dbDo("readwrite", s => v ? s.put(v, discKey + ":" + slot) : s.delete(discKey + ":" + slot));
+const getStored = slot => dbDo("readonly", s => s.get(discKey + ":" + slot));
+const setClean = v => { clean = v; putState("clean", v); };
+const setProgress = v => { progress = v; putState("progress", v); };
+
+/* ---------------- emulator + wallet ----------------
+   The page cannot reach PS1 memory directly, so it takes a save state,
+   edits the credits inside it and loads it back. */
+let buf = null, dirty = false;
+let held = null, heldUntil = 0, needLoad = false;
+
+function grab() {
+  // the emulator applies a loaded state a few frames later
+  if (held && Date.now() < heldUntil) return new Uint8Array(held);
+  const s = window.EJS_emulator.gameManager.getState();
+  if (!(s instanceof Uint8Array) || s.length < 0x200000) throw new Error("The emulator gave no usable save state.");
+  return new Uint8Array(s);
+}
+function inject(s) {
+  window.EJS_emulator.gameManager.loadState(new Uint8Array(s));
+  held = new Uint8Array(s); heldUntil = Date.now() + 1500;
+}
+const ram = () => buf || (buf = grab());
+const view = () => new DataView(ram().buffer);
+
+function wallet() {
+  return S.addrs ? view().getUint32(S.addrs[0], true) : 0;
+}
+function setWallet(v) {
+  v = Math.floor(Math.max(0, Math.min(MAX_MONEY, v)));
+  const d = view();
+  for (const a of S.addrs) d.setUint32(a, v, true);
+  dirty = true;
+}
+const addMoney = n => setWallet(wallet() + n);
+
+let candidates = null, scans = 0;
+function calibrate(text) {
+  const value = Number(String(text).replace(/\D/g, ""));
+  if (!value || value > MAX_MONEY) { S.note = "Type the credits the game shows right now (above 0)."; return; }
+  const d = view(), hits = [];
+  if (candidates) {
+    for (const a of candidates) if (d.getUint32(a, true) === value) hits.push(a);
+  } else {
+    for (let a = 0; a <= d.byteLength - 4; a++) if (d.getUint32(a, true) === value) hits.push(a);
+  }
+  scans++;
+  if (!hits.length) {
+    candidates = null; scans = 0;
+    S.note = "No match. Check the number and try again from the GT mode menu.";
+  } else if (hits.length === 1 || (scans >= 3 && hits.length <= 4)) {
+    S.addrs = hits; S.phase = "licence"; S.note = "Wallet found.";
+    candidates = null; scans = 0;
+  } else {
+    candidates = hits;
+    S.note = hits.length + " possible spots. Change your credits (buy or sell something), type the new amount and search again.";
+  }
+}
+
+/* ---------------- run logic ---------------- */
+function rand(n) {
+  S.rng = (S.rng * 48271) % 2147483647;
+  return S.rng % n;
+}
+function shuffled(list) {
+  const t = list.slice();
+  for (let i = t.length - 1; i > 0; i--) {
+    const j = rand(i + 1);
+    [t[i], t[j]] = [t[j], t[i]];
+  }
+  return t;
+}
+const fmt = n => Math.floor(n).toLocaleString("en-US");
+const floorInfo = () => PLANS[S.plan][S.floor - 1];
+const floors = () => PLANS[S.plan].length;
+
+function makeOffer(event, track, curses, info) {
+  let mult = 1;
+  for (const id of curses) mult *= CURSES[id].mult;
+  const bonus = BASE_BONUS[info.tier] * mult * (info.boss ? 3 : 1);
+  return { event: event.name, need: event.need, track, curses, bonus: Math.round(bonus / 100) * 100 };
+}
+function makeOffers() {
+  const info = floorInfo(), curses = shuffled(Object.keys(CURSES));
+  if (info.boss) {
+    const event = { name: BOSSES[info.tier], need: "any car" }, final = S.floor === floors();
+    S.offers = [0, 1, 2].map(i =>
+      makeOffer(event, "FULL CHAMPIONSHIP", final ? [curses[i * 2], curses[i * 2 + 1]] : [curses[i]], info));
+    return;
+  }
+  const all = [];
+  for (const e of EVENTS[info.tier]) for (const t of e.tracks) all.push([e, t]);
+  // one offer is always open to any car, so a run cannot soft-lock
+  const first = shuffled(all.filter(p => p[0].open))[0];
+  const rest = shuffled(all.filter(p => p !== first)).slice(0, 2);
+  S.offers = shuffled([first, ...rest]).map((p, i) => makeOffer(p[0], p[1], [curses[i]], info));
+}
+function toDraft() {
+  makeOffers();
+  S.phase = "draft"; S.pick = null; S.wiped = false;
+}
+function newRun(driver) {
+  if (clean) buf = new Uint8Array(clean);   // every run starts from the clean state
+  S.lives = driver.lives; S.floor = 1;
+  S.relics = { sponsor: 0, tow: 0, wipe: 0, reroll: 0 };
+  const maker = MAKERS[rand(MAKERS.length)];
+  setWallet(driver.money);
+  toDraft();
+  S.note = driver.name + ". First car: a used " + maker + " (any used car if you cannot afford one).";
+}
+const hasCurse = (o, key) => o.curses.some(id => CURSES[id][key]);
+
+function startRace() {
+  const o = S.offers[S.pick];
+  S.phase = "racing"; S.note = "Report when you are back in the game menu.";
+  if (hasCurse(o, "fee") && !S.relics.waiver) {
+    const fee = 1000 * floorInfo().tier;
+    addMoney(-fee);
+    S.note = "Entry fee paid: " + fmt(fee) + ". " + S.note;
+  }
+}
+function interest() {
+  if (S.relics.bank) addMoney(Math.min(2000, Math.floor(wallet() * 0.05)));
+}
+function offerRelics() {
+  S.relicOffer = shuffled(Object.keys(RELICS).filter(id => !(RELICS[id].unique && S.relics[id]))).slice(0, 3);
+  S.phase = "relic";
+}
+function result(place) {
+  const info = floorInfo(), o = S.offers[S.pick];
+  S.best = Math.max(S.best || 0, S.floor);
+  S.wiped = false;
+  if (place === 1) {
+    const bonus = Math.floor(o.bonus * (1 + 0.25 * S.relics.sponsor));
+    addMoney(bonus); interest();
+    if (S.floor === floors()) {
+      S.phase = "victory"; S.note = "RUN COMPLETE with " + fmt(wallet()) + " credits.";
+    } else {
+      offerRelics(); S.note = "Win bonus +" + fmt(bonus) + ". Take one relic.";
+    }
+  } else if (place === 2 && !info.boss) {
+    interest(); S.floor++; toDraft();
+    S.note = "Podium. You survive, but no bonus and no relic.";
+  } else {
+    const bill = Math.floor(wallet() * (S.relics.insurance ? 0.10 : 0.20));
+    addMoney(-bill);
+    const saved = S.relics.tow > 0;
+    if (saved) S.relics.tow--; else S.lives--;
+    if (S.lives <= 0) {
+      setWallet(0);
+      S.phase = "over"; S.note = "Out of lives on floor " + S.floor + ". Wallet wiped.";
+    } else {
+      toDraft();
+      S.note = "Failed. Repair bill " + fmt(bill) + (saved ? ". Tow Truck saved your life." : ". You lost a life.");
+    }
+  }
+}
+function takeRelic(i) {
+  const id = S.relicOffer[i];
+  if (id === "spare") S.lives++;
+  else if (id === "cash") addMoney(5000);
+  else if (RELICS[id].unique) S.relics[id] = true;
+  else S.relics[id] = (S.relics[id] || 0) + 1;
+  S.floor++; toDraft();
+  S.note = "Got " + RELICS[id].name + ".";
+}
+
+/* ---------------- UI ---------------- */
+let confirmKey = null;
+
+function action(fn, opts = {}) {
+  const backup = JSON.stringify(S);
+  buf = null; dirty = false;
+  try {
+    fn();
+    if (dirty) inject(buf);
+    if (S.phase === "over") setProgress(null);
+    else if (opts.autosave) setProgress(new Uint8Array(ram()));
+  } catch (e) {
+    S = JSON.parse(backup);
+    S.note = "Error: " + e.message;
+  }
+  buf = null;
+  saveRun();
+  render();
+}
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function render() {
+  const panel = $("panel"), keep = $("field") ? $("field").value : "";
+  panel.textContent = "";
+  const add = (...n) => panel.append(...n);
+  const button = (label, fn, cls, parent = panel) => {
+    const b = el("button", label, cls);
+    b.onclick = () => { confirmKey = null; fn(); };
+    parent.append(b);
+    return b;
+  };
+  // two taps for anything that throws progress away
+  const confirmButton = (key, label, fn) => {
+    const b = el("button", confirmKey === key ? "Tap again to confirm" : label, "alt");
+    b.onclick = () => {
+      if (confirmKey === key) { confirmKey = null; fn(); }
+      else { confirmKey = key; render(); }
+    };
+    add(b);
+  };
+  const field = placeholder => {
+    const i = el("input");
+    i.id = "field"; i.inputMode = "numeric"; i.placeholder = placeholder; i.value = keep;
+    add(i);
+    return i;
+  };
+  const card = (title, lines, label, fn) => {
+    const c = el("div", undefined, "card");
+    c.append(el("p", title, "head"));
+    for (const [t, cls] of lines) c.append(el("p", t, cls));
+    if (label) button(label, fn, undefined, c);
+    add(c);
+  };
+  const offerCard = (o, label, fn) => card(o.event + " - " + o.track,
+    [["Car: " + o.need], ["Win bonus: " + fmt(o.bonus)],
+     ...o.curses.map(id => [CURSES[id].name + ": " + CURSES[id].text, "curse"])], label, fn);
+
+  button("Back to the game", () => togglePanel(false), "alt");
+
+  const inRun = ["draft", "briefing", "racing", "relic"].includes(S.phase);
+  if (needLoad) {
+    add(el("div", "Run found: floor " + S.floor + "/" + floors() + ", lives " + S.lives, "head"));
+    add(el("div", S.note || "", "note"));
+    button("Load my saved game", () => action(() => {
+      inject(progress); needLoad = false; S.note = "Saved game loaded.";
+    }));
+    confirmButton("abandon", "Abandon run",
+      () => action(() => { needLoad = false; S.phase = "licence"; S.note = "Run abandoned."; }));
+    drawCurses();
+    $("pill").textContent = "RESUME RUN";
+    return;
+  }
+  if (inRun) {
+    let money = "?";
+    try { buf = null; money = fmt(wallet()); } catch (e) {}
+    buf = null;
+    add(el("div", "FLOOR " + S.floor + "/" + floors() + (floorInfo().boss ? " (BOSS)" : "") +
+      "   LIVES " + S.lives + "   WALLET " + money, "head"));
+    const held = Object.keys(RELICS).filter(id => S.relics[id])
+      .map(id => RELICS[id].name + (S.relics[id] === true ? "" : " x" + S.relics[id]));
+    if (held.length) add(el("div", "Relics: " + held.join(", "), "muted"));
+  }
+  add(el("div", S.note || "", "note"));
+
+  if (S.phase === "calibrate") {
+    add(el("p", "1. In the game, pass at least the B licence in Simulation Mode. Buy no car."));
+    add(el("p", "2. Save that as your clean state."));
+    add(el("p", "3. Type the credits the game shows now."));
+    const i = field("Credits, e.g. 10000");
+    button("Find my wallet", () => action(() => calibrate(i.value)));
+  } else if (S.phase === "licence") {
+    add(el("p", "Which licences does your clean state have?"));
+    const i = field("Seed number (optional)");
+    const pick = plan => () => action(() => {
+      const seed = Number(i.value.replace(/\D/g, "").slice(0, 12)) || Date.now() % 1000000;
+      S.rng = seed % 2147483646 + 1; S.plan = plan; S.phase = "driver"; S.note = "Seed " + seed;
+    });
+    button("B only (6 floors)", pick("B"));
+    button("B + A (8 floors)", pick("A"));
+    button("B + A + International A (10 floors)", pick("IA"));
+    button("Search for the wallet again",
+      () => action(() => { S.addrs = null; S.phase = "calibrate"; S.note = ""; }), "alt");
+  } else if (S.phase === "driver") {
+    add(el("p", clean ? "Picking a driver loads your clean state and sets your credits."
+      : "No clean state saved. Picking a driver only overwrites your credits."));
+    for (const d of DRIVERS)
+      button(d.name + ": " + fmt(d.money) + " credits, " + d.lives + " lives",
+        () => action(() => newRun(d), { autosave: true }));
+  } else if (S.phase === "draft") {
+    S.offers.forEach((o, i) => offerCard(o, "Take this race",
+      () => action(() => { S.pick = i; S.phase = "briefing"; S.note = "Set up this race in the game."; })));
+    if (S.relics.reroll > 0)
+      button("Use Scout Report (reroll)", () => action(() => { S.relics.reroll--; makeOffers(); }), "alt");
+  } else if (S.phase === "briefing") {
+    offerCard(S.offers[S.pick]);
+    add(el("p", "Tap LOCK IN just before you start the race."));
+    button("LOCK IN", () => { action(startRace, { autosave: true }); if (S.phase === "racing") togglePanel(false); });
+  } else if (S.phase === "racing") {
+    offerCard(S.offers[S.pick]);
+    const report = place => () => action(() => result(place), { autosave: true });
+    button("I finished 1st", report(1));
+    button(floorInfo().boss ? "2nd or 3rd (a loss on a boss floor)" : "2nd or 3rd", report(2));
+    button("4th or worse, or I quit", report(4));
+    if (S.relics.wipe > 0 && !S.wiped && hasCurse(S.offers[S.pick], "boxes"))
+      button("Use Visor Tear-off", () => action(() => { S.relics.wipe--; S.wiped = true; }), "alt");
+  } else if (S.phase === "relic") {
+    S.relicOffer.forEach((id, i) => card(RELICS[id].name, [[RELICS[id].text]], "Take",
+      () => action(() => takeRelic(i), { autosave: true })));
+  } else {
+    add(el("p", "Best floor so far: " + (S.best || 0)));
+    button("New run", () => action(() => { S.phase = "licence"; S.note = ""; }));
+  }
+
+  if (inRun) {
+    add(el("p", "Game saves", "muted"));
+    button("Save my game now", () => action(() => { S.note = "Game saved."; }, { autosave: true }), "alt");
+    confirmButton("abandon", "Abandon run",
+      () => action(() => { S.phase = "licence"; S.note = "Run abandoned."; }));
+  }
+  if (S.phase === "calibrate" || S.phase === "licence") {
+    const keepClean = () => action(() => { setClean(grab()); S.note = "Clean state saved."; });
+    if (!clean) button("Save clean state", keepClean, "alt");
+    else {
+      confirmButton("clean", "Load clean state",
+        () => action(() => { inject(clean); S.note = "Clean state loaded."; }));
+      confirmButton("replace", "Replace clean state", keepClean);
+    }
+  }
+  if (document.documentElement.requestFullscreen)
+    button("Fullscreen", () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    }, "alt");
+
+  drawCurses();
+  $("pill").textContent = inRun
+    ? (S.phase === "racing" ? "REPORT" : "RUN") + "  F" + S.floor + "/" + floors() + "  ♥" + S.lives
+    : S.phase === "over" ? "RUN OVER" : "ROGUELIKE";
+}
+
+function togglePanel(open) {
+  $("panel").hidden = !open;
+  if (open) render();
+}
+
+/* curses cover the 4:3 picture, which the emulator centres in its box */
+function drawCurses() {
+  const layer = $("curses"), r = $("gamewrap").getBoundingClientRect();
+  const w = Math.min(r.width, r.height * 4 / 3), h = w * 3 / 4;
+  layer.style.left = (r.width - w) / 2 + "px";
+  layer.style.top = (r.height - h) / 2 + "px";
+  layer.style.width = w + "px";
+  layer.style.height = h + "px";
+  layer.textContent = "";
+  const racing = S.phase === "racing";
+  if (racing && !S.wiped) {
+    for (const id of S.offers[S.pick].curses) {
+      for (const [x, y, bw, bh] of CURSES[id].boxes || []) {
+        const d = el("div", undefined, CURSES[id].cls);
+        d.style.cssText = "left:" + x + "%;top:" + y + "%;width:" + bw + "%;height:" + bh + "%";
+        layer.append(d);
+      }
+    }
+  }
+  $("rotate").hidden = !(racing && innerHeight > innerWidth);
+}
+
+/* ---------------- start-up ---------------- */
+let blockedByViewer = false;
+document.addEventListener("securitypolicyviolation", e => {
+  if (String(e.blockedURI).includes("emulatorjs")) blockedByViewer = true;
+});
+function whyNoEmulator() {
+  const how = " [opened as " + location.protocol + "]";
+  if (!/^https?:$/.test(location.protocol))
+    return "This page is open as a file or preview. Put it online and open its https address in Safari or Chrome." + how;
+  if (blockedByViewer)
+    return "This viewer blocks outside downloads. Host the page yourself and open it in Safari or Chrome." + how;
+  if (navigator.onLine === false) return "Your phone is offline." + how;
+  return "Turn off ad blockers or a filtering DNS or VPN, or try another network." + how;
+}
+$("disc").onchange = () => { $("boot").disabled = !$("disc").files.length; };
+$("boot").onclick = async () => {
+  const disc = $("disc").files[0], bios = $("bios").files[0];
+  $("boot").disabled = true;
+  discKey = disc.name + ":" + disc.size;
+  loadRun();
+  clean = await getStored("clean") || null;
+  progress = await getStored("progress") || null;
+
+  Object.assign(window, {
+    EJS_player: "#game",
+    EJS_core: "psx",
+    EJS_gameUrl: disc,
+    EJS_gameName: disc.name.replace(/\.[^.]+$/, ""),
+    EJS_pathtodata: EJS_PATH,
+    EJS_Buttons: { fullscreen: false },   // its own fullscreen would hide the curses
+    EJS_noAutoFocus: true,
+    EJS_onGameStart: () => {
+      $("pill").hidden = false;
+      needLoad = !!progress && ["draft", "briefing", "racing", "relic"].includes(S.phase);
+      togglePanel(true);
+    },
+  });
+  if (bios) window.EJS_biosUrl = bios;
+
+  $("start").hidden = true;
+  $("stage").hidden = false;
+  const script = document.createElement("script");
+  script.src = EJS_PATH + "loader.js";
+  script.onerror = () => setTimeout(() => {   // let a policy report arrive first
+    script.remove();
+    $("stage").hidden = true;
+    $("start").hidden = false;
+    $("boot").disabled = false;
+    $("bootmsg").textContent = "Could not download the emulator. " + whyNoEmulator();
+  }, 100);
+  document.body.append(script);
+};
+$("pill").onclick = () => togglePanel($("panel").hidden);
+addEventListener("resize", () => { if (!$("stage").hidden) drawCurses(); });
+</script>
+</body>
+</html>

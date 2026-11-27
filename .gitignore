@@ -1,0 +1,14 @@
+# Never commit game or BIOS files
+*.[bB][iI][nN]
+*.[cC][uU][eE]
+*.[cC][hH][dD]
+*.[pP][bB][pP]
+*.[iI][sS][oO]
+*.[iI][mM][gG]
+*.[zZ][iI][pP]
+*.7z
+# Saves
+gt1_roguelike_save.lua
+*.state
+*.srm
+*.mcr
