@@ -7,6 +7,7 @@ You supply a disc image of your own copy. This repository holds no game files.
 |---|---|
 | Phone browser | `index.html` |
 | PC, BizHawk emulator | [`pc/`](pc/README.txt) |
+| New Nintendo 3DS | [`3ds/`](3ds/README.md) |
 
 ## Put the phone version online (once)
 

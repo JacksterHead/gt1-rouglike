@@ -1,0 +1,54 @@
+name: Build 3DS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "3ds/**"
+      - ".github/workflows/build-3ds.yml"
+
+permissions:
+  contents: read
+
+env:
+  PCSX_COMMIT: 830e0d7cc37e0437efca0298a1de2664ce007586
+  RETROARCH_COMMIT: 0208aeefb58ad5b9886928bd8891019ab76ed89d
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: apt-get update && apt-get install -y --no-install-recommends git python3
+
+      - name: Fetch emulator sources
+        run: |
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/libretro/$1" "$2"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch pcsx_rearmed "$PCSX_COMMIT"
+          fetch RetroArch "$RETROARCH_COMMIT"
+
+      - name: Add the roguelike
+        run: python3 3ds/hook.py pcsx_rearmed
+
+      - name: Build the core
+        run: make -C pcsx_rearmed -f Makefile.libretro platform=ctr -j"$(nproc)"
+
+      - name: Build the 3DS app
+        run: |
+          cp pcsx_rearmed/pcsx_rearmed_libretro_ctr.a RetroArch/libretro_ctr.a
+          make -C RetroArch -f Makefile.ctr LIBRETRO=pcsx_rearmed BUILD_CIA=0 \
+            APP_TITLE="GT1 Roguelike" -j"$(nproc)"
+          cp RetroArch/retroarch_3ds.3dsx gt1_roguelike.3dsx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt1-roguelike-3ds
+          path: gt1_roguelike.3dsx
+          if-no-files-found: error
