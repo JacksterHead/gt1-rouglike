@@ -46,9 +46,24 @@ jobs:
           make -C RetroArch -f Makefile.ctr LIBRETRO=pcsx_rearmed BUILD_CIA=0 \
             APP_TITLE="GT1 Roguelike" -j"$(nproc)"
           cp RetroArch/retroarch_3ds.3dsx gt1_roguelike.3dsx
+          cp RetroArch/retroarch_3ds.smdh gt1_roguelike.smdh
+
+      - name: Check the roguelike is in the app
+        run: |
+          for f in rogue_init rogue_input rogue_video rogue_shutdown; do
+            grep -qE " [Tt] $f\$" RetroArch/retroarch_3ds.lst || { echo "missing function: $f"; exit 1; }
+            echo "linked: $f"
+          done
+          for s in "GT1 ROGUELIKE" "SELECT + UP: ROGUELIKE MENU" "FIND MY WALLET" "gt1rogue_"; do
+            grep -aqF -- "$s" gt1_roguelike.3dsx || { echo "missing text: $s"; exit 1; }
+            echo "in app: $s"
+          done
+          ls -l gt1_roguelike.3dsx gt1_roguelike.smdh
 
       - uses: actions/upload-artifact@v4
         with:
           name: gt1-roguelike-3ds
-          path: gt1_roguelike.3dsx
+          path: |
+            gt1_roguelike.3dsx
+            gt1_roguelike.smdh
           if-no-files-found: error

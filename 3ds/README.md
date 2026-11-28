@@ -6,13 +6,13 @@ It reads your credits straight from the emulated memory and draws the curses on 
 ## Get the app
 
 GitHub builds it: **Actions > Build 3DS >** newest successful run **> Artifacts > gt1-roguelike-3ds**
-(you must be signed in). Unzip it to get `gt1_roguelike.3dsx`.
+(you must be signed in). Unzip it to get `gt1_roguelike.3dsx` and `gt1_roguelike.smdh`.
 
 ## Install
 
 You need a New 3DS with Luma3DS 8.0 or newer and the Homebrew Launcher.
 
-1. Copy `gt1_roguelike.3dsx` to the `/3ds/` folder on the SD card.
+1. Copy both files to the `/3ds/` folder on the SD card.
 2. Copy a disc image of your own copy of Gran Turismo to the card. `.chd` loads fastest.
 3. Start it from the Homebrew Launcher, then use **Load Content** to pick the disc image.
 
@@ -46,4 +46,4 @@ Save your game itself with a save state or the memory card, as usual.
 ## Status
 
 The roguelike module is tested on its own with fake memory and a fake picture.
-It has not been compiled into the emulator, and has not run on a 3DS.
+The app builds on GitHub with the roguelike linked in. It has not been run on a 3DS.
