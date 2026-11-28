@@ -36,7 +36,7 @@ After a minute or two the page is at https://jacksterhead.github.io/gt1-rouglike
 - The game is saved at LOCK IN, after each result and after taking a relic. Tap **Save my game now** after buying a car.
 - After closing the page, choose the same disc file, then **Load my saved game**.
 
-## Rules (on your honour)
+## Rules for the phone and PC versions (on your honour)
 
 Report truthfully, follow `[honour]` curses and do not sell prize cars.
 

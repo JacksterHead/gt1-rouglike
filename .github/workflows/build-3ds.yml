@@ -51,11 +51,13 @@ jobs:
       - name: Check the roguelike is in the app
         run: |
           "$DEVKITARM/bin/arm-none-eabi-nm" RetroArch/retroarch_3ds.elf > symbols.txt
-          for f in rogue_init rogue_input rogue_video rogue_shutdown; do
+          for f in rogue_init rogue_input rogue_stick rogue_video rogue_shutdown \
+                   rogue_cd_scan rogue_add_program; do
             grep -qE " [Tt] $f\$" symbols.txt || { echo "missing function: $f"; exit 1; }
             echo "linked: $f"
           done
-          for s in "GT1 ROGUELIKE" "SELECT + UP: ROGUELIKE MENU" "FIND MY WALLET" "gt1rogue_"; do
+          for s in "GT1 ROGUELIKE" "SELECT + UP: ROGUELIKE MENU" "FIND MY WALLET" "gt1rogue_" \
+                   "CURSES ARE LIVE" "GTMAIN.EXE;1"; do
             grep -aqF -- "$s" gt1_roguelike.3dsx || { echo "missing text: $s"; exit 1; }
             echo "in app: $s"
           done
