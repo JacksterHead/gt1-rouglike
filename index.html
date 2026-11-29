@@ -24,6 +24,11 @@
   #curses { position: absolute; z-index: 20000; pointer-events: none; }
   #curses div { position: absolute; background: #000; }
   #curses div.fog { background: rgba(200, 200, 200, .72); }
+  #curses #marks { inset: 0; background: none; }
+  #curses #blackout { inset: 0; }
+  #banner { position: absolute; z-index: 20001; left: 8%; right: 8%; top: 46px; padding: 6px 10px;
+    pointer-events: none; text-align: center; font-weight: 700; font-size: 13px; color: #ffd23f;
+    background: rgba(0, 0, 0, .8); border-radius: 8px; }
   #pill { position: absolute; z-index: 20002; top: max(4px, env(safe-area-inset-top)); left: 50%;
     transform: translateX(-50%); width: auto; margin: 0; padding: 7px 14px; font-size: 13px;
     white-space: nowrap; border: 2px solid #000; }
@@ -56,7 +61,8 @@
 
 <main id="stage" hidden>
   <div id="gamewrap"><div id="game"></div></div>
-  <div id="curses"></div>
+  <div id="curses"><div id="marks"></div><div id="blackout" hidden></div></div>
+  <div id="banner" hidden></div>
   <div id="rotate" hidden>Turn your phone sideways to race</div>
   <button id="pill" hidden>RUN</button>
   <aside id="panel" hidden></aside>
@@ -66,29 +72,55 @@
 "use strict";
 const EJS_PATH = "https://cdn.emulatorjs.org/stable/data/";
 const MAX_MONEY = 999999999;
+const RAM_SIZE = 0x200000;
+/* where PlayStation memory starts inside a PCSX ReARMed save state:
+   32-byte header, version, one flag byte, preview picture */
+const RAM_IN_STATE = 32 + 4 + 1 + 128 * 96 * 3;
+const KNOWN = [0x09B864, 0x09B8F4];   // credits on US v1.0 and v1.1
 
-/* ---------------- game data ---------------- */
-const ev = (name, need, open, tracks) => ({ name, need, open, tracks });
+/* times in emulated frames, about 60 a second */
+const SHORT_DRIVE = 900;    // a shorter drive that pays nothing is not a race
+const PAY_TIMEOUT = 3600;   // how long to wait in GT mode for prize money
+const GRACE_MS = 10000;     // timed curses wait this long into a drive
+
+/* ---------------- game data ----------------
+   pay = published US prize money for 1st..6th, pole = qualifying bonus */
+const ev = (name, need, open, pay, pole, tracks) => ({ name, need, open, pay, pole, tracks });
+const SMALL = [5000, 2000, 1500, 1000, 500, 300];
+const INTL = [10000, 7000, 5000, 2000, 1000, 500];
+const NATIONS = ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"];
 const EVENTS = {
   1: [
-    ev("Sunday Cup", "any car", true, ["Autumn Ring Mini", "High Speed Ring", "Grand Valley East"]),
-    ev("FF Challenge", "front-wheel drive", false, ["Deep Forest (reverse)", "Grand Valley East", "SS Route 11"]),
-    ev("FR Challenge", "front engine, rear drive", false, ["Grand Valley East (reverse)", "Deep Forest", "Grand Valley (reverse)"]),
-    ev("4WD Challenge", "four-wheel drive", false, ["Trial Mountain (reverse)", "Grand Valley", "SS Route 5 (reverse)"]),
-    ev("Lightweight Sports Battle", "lightweight car", false, ["Autumn Ring Mini (reverse)", "Clubman Stage R5", "Deep Forest (reverse)"]),
+    ev("Sunday Cup", "any car", true, [3000, 1000, 500, 400, 300, 200], 1500,
+      ["Autumn Ring Mini", "High Speed Ring", "Grand Valley East"]),
+    ev("FF Challenge", "front-wheel drive", false, SMALL, 0,
+      ["Deep Forest (reverse)", "Grand Valley East", "SS Route 11"]),
+    ev("FR Challenge", "front engine, rear drive", false, SMALL, 0,
+      ["Grand Valley East (reverse)", "Deep Forest", "Grand Valley (reverse)"]),
+    ev("4WD Challenge", "four-wheel drive", false, SMALL, 0,
+      ["Trial Mountain (reverse)", "Grand Valley", "SS Route 5 (reverse)"]),
+    ev("Lightweight Sports Battle", "lightweight car", false, [5000, 3000, 2500, 1500, 1000, 500], 0,
+      ["Autumn Ring Mini (reverse)", "Clubman Stage R5", "Deep Forest (reverse)"]),
   ],
   2: [
-    ev("Clubman Cup", "any car", true, ["Autumn Ring", "Clubman Stage R5", "Trial Mountain"]),
-    ev("Gran Turismo Cup", "any car", true, ["Grand Valley", "Deep Forest", "SS Route 5", "Trial Mountain"]),
-    ev("Megaspeed Cup", "any car", true, ["High Speed Ring", "Test Course", "High Speed Ring (reverse)"]),
-    ev("US-Japan Championship", "American or Japanese car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
-    ev("UK-Japan Championship", "British or Japanese car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
-    ev("UK-US Championship", "British or American car", false, ["Trial Mountain (reverse)", "SS Route 5", "High Speed Ring"]),
-    ev("Normal Car World Speed", "untuned car", false, ["Autumn Ring Mini (reverse)", "Grand Valley East (reverse)", "SS Route 11 (reverse)"]),
+    ev("Clubman Cup", "any car", true, [7000, 5000, 2000, 1000, 700, 500], 2500,
+      ["Autumn Ring", "Clubman Stage R5", "Trial Mountain"]),
+    ev("Gran Turismo Cup", "any car", true, [10000, 7000, 3000, 2000, 1000, 500], 0,
+      ["Grand Valley", "Deep Forest", "SS Route 5", "Trial Mountain"]),
+    ev("Megaspeed Cup", "any car", true, [15000, 10000, 5000, 2000, 1000, 500], 0,
+      ["High Speed Ring", "Test Course", "High Speed Ring (reverse)"]),
+    ev("US-Japan Championship", "American or Japanese car", false, INTL, 0, NATIONS),
+    ev("UK-Japan Championship", "British or Japanese car", false, INTL, 0, NATIONS),
+    ev("UK-US Championship", "British or American car", false, INTL, 0, NATIONS),
+    ev("Normal Car World Speed", "untuned car", false, [50000, 10000, 5000, 4000, 2000, 500], 0,
+      ["Autumn Ring Mini (reverse)", "Grand Valley East (reverse)", "SS Route 11 (reverse)"]),
   ],
   3: [
-    ev("GT World Cup", "any car", true, ["High Speed Ring", "Trial Mountain", "Grand Valley", "SS Route 5", "Deep Forest", "SS Route 11"]),
-    ev("Hard-Tuned Car Contest", "no race-modified or special cars", false, ["High Speed Ring (reverse)", "Grand Valley (reverse)", "Autumn Ring (reverse)"]),
+    ev("GT World Cup", "any car", true, [20000, 10000, 5000, 4000, 2000, 1000], 0,
+      ["High Speed Ring", "Trial Mountain", "Grand Valley", "SS Route 5", "Deep Forest", "SS Route 11"]),
+    ev("Hard-Tuned Car Contest", "no race-modified or special cars", false,
+      [50000, 30000, 20000, 10000, 5000, 1000], 0,
+      ["High Speed Ring (reverse)", "Grand Valley (reverse)", "Autumn Ring (reverse)"]),
   ],
 };
 const BOSSES = { 1: "Sunday Cup", 2: "Gran Turismo Cup", 3: "GT World Cup" };
@@ -103,18 +135,18 @@ const DRIVERS = [
   { name: "Trust Fund", money: 25000, lives: 2 },
   { name: "Scrapper", money: 8000, lives: 4 },
 ];
-const MAKERS = ["Toyota", "Nissan", "Honda", "Mazda", "Mitsubishi", "Subaru"];
+/* every curse is applied by this page. boxes are percentages of the picture */
 const CURSES = {
-  mirror:  { name: "Smashed Mirror", text: "top centre of the picture blacked out", mult: 1.2, boxes: [[28, 0, 44, 20]] },
-  dash:    { name: "Dead Dashboard", text: "bottom of the picture blacked out", mult: 1.5, boxes: [[0, 76, 100, 24]] },
-  tunnel:  { name: "Tunnel Vision", text: "picture sides blacked out", mult: 1.6, boxes: [[0, 0, 18, 100], [82, 0, 18, 100]] },
-  fog:     { name: "Fog Bank", text: "haze across the horizon", mult: 1.8, boxes: [[0, 32, 100, 18]], cls: "fog" },
-  roof:    { name: "Low Roof", text: "top 30% blacked out", mult: 1.7, boxes: [[0, 0, 100, 30]] },
-  chase:   { name: "TV Contract", text: "[honour] chase camera only", mult: 1.1 },
-  bumper:  { name: "Helmet Cam", text: "[honour] in-car camera only", mult: 1.2 },
-  handb:   { name: "Cut Cable", text: "[honour] no handbrake", mult: 1.1 },
-  noparts: { name: "Parts Strike", text: "[honour] buy no parts before this race", mult: 1.4 },
-  fee:     { name: "Entry Fee", text: "pay 1,000 x tier to start", mult: 1.5, fee: true },
+  mirror:  { name: "Smashed Mirror", text: "top centre blacked out", mult: 1.2, screen: true, boxes: [[28, 0, 44, 20]] },
+  dash:    { name: "Dead Dashboard", text: "bottom blacked out", mult: 1.5, screen: true, boxes: [[0, 76, 100, 24]] },
+  tunnel:  { name: "Tunnel Vision", text: "sides blacked out", mult: 1.6, screen: true, boxes: [[0, 0, 18, 100], [82, 0, 18, 100]] },
+  fog:     { name: "Fog Bank", text: "haze on the horizon", mult: 1.8, screen: true, boxes: [[0, 32, 100, 18]], cls: "fog" },
+  roof:    { name: "Low Roof", text: "top 30% blacked out", mult: 1.7, screen: true, boxes: [[0, 0, 100, 30]] },
+  blink:   { name: "Power Cuts", text: "screen blinks out", mult: 1.8, screen: true },
+  misfire: { name: "Misfire", text: "pedals and buttons cut out", mult: 1.6 },
+  twitch:  { name: "Loose Wheel", text: "steering kicks on its own", mult: 1.5 },
+  crossed: { name: "Crossed Wires", text: "left and right swapped", mult: 2.0 },
+  fee:     { name: "Entry Fee", text: "costs 1,000 x tier", mult: 1.5 },
 };
 const RELICS = {
   spare:     { name: "Spare Chassis", text: "+1 life" },
@@ -128,18 +160,20 @@ const RELICS = {
   cash:      { name: "Cash Drop", text: "+5,000 credits now" },
 };
 const BASE_BONUS = { 1: 3000, 2: 7000, 3: 12000 };
+const PLACES = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "No prize"];
 
 /* ---------------- storage ---------------- */
-let S = { phase: "calibrate", best: 0, note: "" };
+const freshRun = () => ({ phase: "calibrate", best: 0, note: "" });
+let S = freshRun();
 let discKey = "", clean = null, progress = null;
 const $ = id => document.getElementById(id);
 
 function saveRun() {
-  try { localStorage.setItem("gt1rl:" + discKey, JSON.stringify(S)); } catch (e) {}
+  try { localStorage.setItem("gt1rl2:" + discKey, JSON.stringify(S)); } catch (e) {}
 }
 function loadRun() {
   try {
-    const d = JSON.parse(localStorage.getItem("gt1rl:" + discKey));
+    const d = JSON.parse(localStorage.getItem("gt1rl2:" + discKey));
     if (d && d.phase) S = d;
   } catch (e) {}
 }
@@ -169,26 +203,87 @@ const getStored = slot => dbDo("readonly", s => s.get(discKey + ":" + slot));
 const setClean = v => { clean = v; putState("clean", v); };
 const setProgress = v => { progress = v; putState("progress", v); };
 
-/* ---------------- emulator + wallet ----------------
-   The page cannot reach PS1 memory directly, so it takes a save state,
-   edits the credits inside it and loads it back. */
+/* ---------------- the emulator's memory ----------------
+   Save states tell where PlayStation memory is laid out. With one in hand the
+   page finds the running copy inside the emulator and reads it directly.
+   If that fails it falls back to editing save states (manual mode). */
+const gm = () => window.EJS_emulator.gameManager;
+const heap = () => gm().Module.HEAPU8;
+
+let ramBase = null;       // where running PlayStation memory starts in heap()
+let layoutKnown = null;   // false: this build cannot be read directly
+let stateRam = -1;
 let buf = null, dirty = false;
 let held = null, heldUntil = 0, needLoad = false;
+
+function ramInState(s) {
+  const mark = [..."STv4 PCSX"].map(c => c.charCodeAt(0));
+  for (let at = 0; at < 4096; at++)
+    if (mark.every((c, i) => s[at + i] === c))
+      return at + RAM_IN_STATE + RAM_SIZE <= s.length ? at + RAM_IN_STATE : -1;
+  return -1;
+}
+function freshState() {
+  const s = gm().getState();
+  if (!(s instanceof Uint8Array) || s.length < RAM_SIZE) throw new Error("The emulator gave no usable save state.");
+  return new Uint8Array(s);
+}
+function sameBytes(a, i, b, j, n) {
+  for (let k = 0; k < n; k++) if (a[i + k] !== b[j + k]) return false;
+  return true;
+}
+/* a stale copy of memory matches too; only the running one shows up in a new save state */
+function isRunningCopy(base) {
+  const spot = base + 0x1FFFF0, old = heap()[spot], mark = old ^ 0xA5;
+  heap()[spot] = mark;
+  const found = gm().getState()[stateRam + 0x1FFFF0] === mark;
+  heap()[spot] = old;
+  return found;
+}
+function locateRam() {
+  if (ramBase !== null) return true;
+  if (layoutKnown === false) return false;
+  if (!gm().Module || !gm().Module.HEAPU8) { layoutKnown = false; return false; }
+  const s = freshState();
+  stateRam = ramInState(s);
+  layoutKnown = stateRam >= 0;
+  if (!layoutKnown) return false;
+  const probes = [];
+  for (let a = 0x10000; a < 0x1F0000 && probes.length < 6; a += 0x4000) {
+    const piece = s.subarray(stateRam + a, stateRam + a + 64);
+    if (piece[0] && piece[0] !== 255 && new Set(piece).size >= 20) probes.push(a);
+  }
+  if (probes.length < 3) return false;   // the game is not loaded yet
+  const first = s[stateRam + probes[0]];
+  for (let at = heap().indexOf(first, probes[0]); at !== -1; at = heap().indexOf(first, at + 1)) {
+    const h = heap(), base = at - probes[0];
+    if (base + RAM_SIZE > h.length) break;
+    if (probes.every(a => sameBytes(h, base + a, s, stateRam + a, 64)) && isRunningCopy(base)) {
+      ramBase = base;
+      return true;
+    }
+  }
+  return false;
+}
 
 function grab() {
   // the emulator applies a loaded state a few frames later
   if (held && Date.now() < heldUntil) return new Uint8Array(held);
-  const s = window.EJS_emulator.gameManager.getState();
-  if (!(s instanceof Uint8Array) || s.length < 0x200000) throw new Error("The emulator gave no usable save state.");
-  return new Uint8Array(s);
+  return freshState();
 }
 function inject(s) {
-  window.EJS_emulator.gameManager.loadState(new Uint8Array(s));
+  gm().loadState(new Uint8Array(s));
   held = new Uint8Array(s); heldUntil = Date.now() + 1500;
+  settling = 90; lastScreen = "unknown";
 }
-const ram = () => buf || (buf = grab());
-const view = () => new DataView(ram().buffer);
-
+function ramView(state) {
+  const at = ramInState(state);
+  return at >= 0 ? new DataView(state.buffer, at, RAM_SIZE) : new DataView(state.buffer);
+}
+function view() {
+  if (ramBase !== null) return new DataView(heap().buffer, ramBase, RAM_SIZE);
+  return ramView(buf || (buf = grab()));
+}
 function wallet() {
   return S.addrs ? view().getUint32(S.addrs[0], true) : 0;
 }
@@ -200,23 +295,79 @@ function setWallet(v) {
 }
 const addMoney = n => setWallet(wallet() + n);
 
+/* ---------------- which of the game's programs is running ----------------
+   Gran Turismo swaps whole programs at the same address (menus, race, title).
+   Small pieces of each are remembered and compared. */
+const SPOTS = Array.from({ length: 24 }, (_, i) => 0x10000 + i * 0x1000);
+const PIECE = 32;
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+
+function signature() {
+  const h = heap(), out = [];
+  for (const a of SPOTS) {
+    const piece = h.subarray(ramBase + a, ramBase + a + PIECE);
+    if (new Set(piece).size >= 8) out.push([a, hex(piece)]);
+  }
+  return out.length >= 8 ? out : null;
+}
+/* share of the remembered pieces that are also in the other set */
+function overlap(sig, other) {
+  if (!sig || !other) return 0;
+  const m = new Map(other);
+  return sig.filter(([a, text]) => m.get(a) === text).length / sig.length;
+}
+
+let screen = "unknown", lastScreen = "unknown";
+let lastSig = null, stillCount = 0, curProg = null, prevProg = null;
+
+function whichProgram(now) {
+  stillCount = overlap(lastSig, now) >= 0.75 ? stillCount + 1 : 0;
+  lastSig = now;
+  const still = stillCount >= 3;   // unchanged for most of a second: not loading
+  if (still && overlap(curProg, now) < 0.5) { prevProg = curProg; curProg = now; }
+  if (!now) return "loading";
+  if (!S.sig) return "unknown";
+  const gt = overlap(S.sig.gt, now);
+  if (gt >= 0.6) return "gt";
+  if (gt > 0.25 || !still) return "loading";
+  if (overlap(S.sig.title, now) >= 0.6) return "title";
+  if (S.sig.race) return overlap(S.sig.race, now) >= 0.6 ? "race" : "other";
+  return "race";
+}
+/* called with the wallet just found, so the game is in its GT mode menus */
+function rememberGtMode() {
+  const gt = ramBase !== null ? signature() : null;
+  S.sig = gt && { gt, title: [curProg, prevProg].find(p => p && overlap(p, gt) < 0.25) || null,
+                  race: null, pending: null };
+}
+const autoWanted = () => !S.manual && !!S.sig && layoutKnown !== false;
+const autoOn = () => autoWanted() && ramBase !== null;
+const inGtMode = () => !autoOn() || screen === "gt";
+
+/* ---------------- calibration ---------------- */
 let candidates = null, scans = 0;
+function found(addrs) {
+  S.addrs = addrs; S.phase = "licence"; S.note = "Wallet found.";
+  candidates = null; scans = 0;
+  rememberGtMode();
+}
 function calibrate(text) {
   const value = Number(String(text).replace(/\D/g, ""));
   if (!value || value > MAX_MONEY) { S.note = "Type the credits the game shows right now (above 0)."; return; }
-  const d = view(), hits = [];
+  try { locateRam(); } catch (e) {}   // without it: manual mode
+  const d = view(), step = d.byteLength === RAM_SIZE ? 4 : 1, hits = [];
   if (candidates) {
     for (const a of candidates) if (d.getUint32(a, true) === value) hits.push(a);
   } else {
-    for (let a = 0; a <= d.byteLength - 4; a++) if (d.getUint32(a, true) === value) hits.push(a);
+    if (step === 4) for (const a of KNOWN) if (d.getUint32(a, true) === value) return found([a]);
+    for (let a = 0; a <= d.byteLength - 4; a += step) if (d.getUint32(a, true) === value) hits.push(a);
   }
   scans++;
   if (!hits.length) {
     candidates = null; scans = 0;
     S.note = "No match. Check the number and try again from the GT mode menu.";
   } else if (hits.length === 1 || (scans >= 3 && hits.length <= 4)) {
-    S.addrs = hits; S.phase = "licence"; S.note = "Wallet found.";
-    candidates = null; scans = 0;
+    found(hits);
   } else {
     candidates = hits;
     S.note = hits.length + " possible spots. Change your credits (buy or sell something), type the new amount and search again.";
@@ -239,19 +390,23 @@ function shuffled(list) {
 const fmt = n => Math.floor(n).toLocaleString("en-US");
 const floorInfo = () => PLANS[S.plan][S.floor - 1];
 const floors = () => PLANS[S.plan].length;
+const offer = () => S.offers[S.pick];
 
 function makeOffer(event, track, curses, info) {
   let mult = 1;
   for (const id of curses) mult *= CURSES[id].mult;
   const bonus = BASE_BONUS[info.tier] * mult * (info.boss ? 3 : 1);
-  return { event: event.name, need: event.need, track, curses, bonus: Math.round(bonus / 100) * 100 };
+  return { event: event.name, need: event.need, track, curses,
+           pay: event.pay, pole: event.pole, bonus: Math.round(bonus / 100) * 100 };
 }
 function makeOffers() {
   const info = floorInfo(), curses = shuffled(Object.keys(CURSES));
   if (info.boss) {
-    const event = { name: BOSSES[info.tier], need: "any car" }, final = S.floor === floors();
+    // one race of the tier's big cup, with extra curses
+    const event = EVENTS[info.tier].find(e => e.name === BOSSES[info.tier]);
+    const tracks = shuffled(event.tracks), per = S.floor === floors() ? 3 : 2;
     S.offers = [0, 1, 2].map(i =>
-      makeOffer(event, "FULL CHAMPIONSHIP", final ? [curses[i * 2], curses[i * 2 + 1]] : [curses[i]], info));
+      makeOffer(event, tracks[i % tracks.length], curses.slice(i * per, i * per + per), info));
     return;
   }
   const all = [];
@@ -266,25 +421,21 @@ function toDraft() {
   S.phase = "draft"; S.pick = null; S.wiped = false;
 }
 function newRun(driver) {
-  if (clean) buf = new Uint8Array(clean);   // every run starts from the clean state
   S.lives = driver.lives; S.floor = 1;
   S.relics = { sponsor: 0, tow: 0, wipe: 0, reroll: 0 };
-  const maker = MAKERS[rand(MAKERS.length)];
-  setWallet(driver.money);
+  if (clean) {
+    // every run starts from the clean state, with the driver's credits written into it
+    const s = new Uint8Array(clean), d = ramView(s);
+    for (const a of S.addrs) d.setUint32(a, driver.money, true);
+    inject(s);
+    menuWallet = driver.money;
+  } else setWallet(driver.money);
   toDraft();
-  S.note = driver.name + ". First car: a used " + maker + " (any used car if you cannot afford one).";
+  S.note = driver.name + ". Take a race, then buy its car.";
 }
-const hasCurse = (o, key) => o.curses.some(id => CURSES[id][key]);
+const hasScreenCurse = o => o.curses.some(id => CURSES[id].screen);
+const fee = () => offer().curses.includes("fee") && !S.relics.waiver ? 1000 * floorInfo().tier : 0;
 
-function startRace() {
-  const o = S.offers[S.pick];
-  S.phase = "racing"; S.note = "Report when you are back in the game menu.";
-  if (hasCurse(o, "fee") && !S.relics.waiver) {
-    const fee = 1000 * floorInfo().tier;
-    addMoney(-fee);
-    S.note = "Entry fee paid: " + fmt(fee) + ". " + S.note;
-  }
-}
 function interest() {
   if (S.relics.bank) addMoney(Math.min(2000, Math.floor(wallet() * 0.05)));
 }
@@ -292,21 +443,23 @@ function offerRelics() {
   S.relicOffer = shuffled(Object.keys(RELICS).filter(id => !(RELICS[id].unique && S.relics[id]))).slice(0, 3);
   S.phase = "relic";
 }
+/* place 1..6, or 7 when the race paid nothing */
 function result(place) {
-  const info = floorInfo(), o = S.offers[S.pick];
+  const info = floorInfo(), o = offer(), cost = fee();
   S.best = Math.max(S.best || 0, S.floor);
-  S.wiped = false;
+  if (cost) addMoney(-cost);     // charged now: the race program has gone
+  S.wiped = S.longDrive = S.forfeit = false;
   if (place === 1) {
     const bonus = Math.floor(o.bonus * (1 + 0.25 * S.relics.sponsor));
     addMoney(bonus); interest();
     if (S.floor === floors()) {
       S.phase = "victory"; S.note = "RUN COMPLETE with " + fmt(wallet()) + " credits.";
     } else {
-      offerRelics(); S.note = "Win bonus +" + fmt(bonus) + ". Take one relic.";
+      offerRelics(); S.note = "1st place! Win bonus +" + fmt(bonus) + ". Take one relic.";
     }
-  } else if (place === 2 && !info.boss) {
+  } else if (place <= 3 && !info.boss) {
     interest(); S.floor++; toDraft();
-    S.note = "Podium. You survive, but no bonus and no relic.";
+    S.note = PLACES[place] + " place. You survive, but no bonus and no relic.";
   } else {
     const bill = Math.floor(wallet() * (S.relics.insurance ? 0.10 : 0.20));
     addMoney(-bill);
@@ -314,12 +467,14 @@ function result(place) {
     if (saved) S.relics.tow--; else S.lives--;
     if (S.lives <= 0) {
       setWallet(0);
-      S.phase = "over"; S.note = "Out of lives on floor " + S.floor + ". Wallet wiped.";
+      S.phase = "over"; S.note = PLACES[place] + ". Out of lives on floor " + S.floor + ". Wallet wiped.";
     } else {
       toDraft();
-      S.note = "Failed. Repair bill " + fmt(bill) + (saved ? ". Tow Truck saved your life." : ". You lost a life.");
+      S.note = PLACES[place] + ": failed. Repair bill " + fmt(bill) +
+        (saved ? ". Tow Truck saved your life." : ". You lost a life.");
     }
   }
+  if (cost && S.phase !== "over") S.note += " Entry fee " + fmt(cost) + " paid.";
 }
 function takeRelic(i) {
   const id = S.relicOffer[i];
@@ -331,6 +486,161 @@ function takeRelic(i) {
   S.note = "Got " + RELICS[id].name + ".";
 }
 
+/* ---------------- watching the race ---------------- */
+let gtFrames = 0, steady = 0, seen = null, menuWallet = null, raceFrames = 0, settling = 0;
+let driveStart = 0, nextKick = 0, kickUntil = 0, kickDir = 1;
+
+function beginDrive() {
+  raceFrames = 0;
+  driveStart = Date.now();
+  nextKick = driveStart + GRACE_MS + Math.random() * 4000;
+  kickUntil = 0;
+}
+function startRace(stake) {
+  S.phase = "racing"; S.stake = stake;
+  S.longDrive = S.forfeit = false;
+  if (S.sig) S.sig.pending = null;
+  S.note = autoWanted() ? "Race in progress." : "Report when you are back in the game menu.";
+  beginDrive();
+}
+function payoutPlace(o, paid) {
+  for (let i = 0; i < 6; i++)
+    if (paid === o.pay[i] || (o.pole && paid === o.pay[i] + o.pole)) return i + 1;
+  return 0;
+}
+function finish(place) {
+  action(() => result(place), { autosave: true });
+  togglePanel(true);
+}
+function notCounted(why) {
+  S.phase = "briefing"; S.longDrive = S.forfeit = false;
+  S.note = why + " Race the one shown below.";
+  saveRun();
+  togglePanel(true);
+}
+/* back in the menus: work out how the race went from the prize money */
+function settle() {
+  if (gtFrames < 120 || steady < 60) return;
+  if (S.forfeit) return finish(7);
+  const paid = seen - S.stake, place = payoutPlace(offer(), paid);
+  if (place) {
+    if (S.sig.pending) S.sig.race = S.sig.pending;   // now certain what a race looks like
+    return finish(place);
+  }
+  if (paid === 0 && !S.longDrive) return notCounted("Too short to be a race, so not counted.");
+  if (gtFrames < PAY_TIMEOUT) return;
+  if (paid > 0) return notCounted("Paid " + fmt(paid) + ": not from this event, so not counted.");
+  finish(7);
+}
+/* a few times a second */
+function watch(frames) {
+  if (settling > 0) { settling -= frames; steady = 0; return; }
+  const now = signature();
+  screen = whichProgram(now);
+  if (!autoOn() || needLoad) { lastScreen = "unknown"; return; }
+  if (screen === "gt") {
+    if (lastScreen !== "gt") { gtFrames = 0; steady = 0; seen = null; }
+    lastScreen = "gt";
+    gtFrames += frames;
+    if (!S.addrs) return;
+    const money = wallet();
+    if (money === seen) steady += frames;
+    else { seen = money; steady = 0; }
+    if (S.phase === "racing") settle();
+    else if (steady >= 30 && seen <= MAX_MONEY) menuWallet = seen;
+    return;
+  }
+  if (screen === "race") {
+    if (lastScreen === "gt") {
+      if (S.phase === "briefing" && menuWallet !== null) {
+        startRace(menuWallet); saveRun(); togglePanel(false);
+      } else if (S.phase === "racing") {
+        // driving again before the last race was paid: quitting counts
+        if (S.longDrive) S.forfeit = true;
+        beginDrive(); saveRun();
+      }
+    }
+    lastScreen = "race";
+  } else if (screen === "title" || screen === "other") lastScreen = screen;
+  if (lastScreen === "race" && S.phase === "racing") {
+    raceFrames += frames;
+    if (raceFrames >= SHORT_DRIVE && !S.longDrive) {
+      S.longDrive = true;
+      if (S.sig) S.sig.pending = now;
+      saveRun();
+    }
+  }
+}
+
+/* ---------------- curses on the controls ----------------
+   Every button press goes through gameManager.simulateInput. The page sits in
+   between: held = what the player does, told = what the game hears.
+   4-7 up/down/left/right, 16/17 stick right/left, 22/23 right stick (pedals). */
+const ACTIONS = [0, 1, 8, 9, 10, 11, 12, 13, 22, 23];
+const pressed = {}, told = {};
+let sendInput = null, inputSeen = false;
+let fx = { crossed: false, miss: false, kick: 0 };
+
+function hookInput() {
+  const g = gm();
+  if (!g || g.rlHooked || typeof g.simulateInput !== "function") return;
+  sendInput = g.simulateInput.bind(g);
+  g.simulateInput = (player, index, value) => {
+    if (Number(player) !== 0 || Number(index) > 23) return sendInput(player, index, value);
+    inputSeen = true;
+    pressed[Number(index)] = value;
+    feed();
+  };
+  g.rlHooked = true;
+}
+function feed() {
+  const want = Object.assign({}, pressed), get = i => want[i] || 0;
+  if (fx.crossed) {
+    [want[6], want[7]] = [get(7), get(6)];
+    [want[16], want[17]] = [get(17), get(16)];
+  }
+  if (fx.kick) {
+    want[6] = fx.kick < 0 ? 1 : 0; want[7] = fx.kick > 0 ? 1 : 0;
+    want[17] = fx.kick < 0 ? 0x7fff : 0; want[16] = fx.kick > 0 ? 0x7fff : 0;
+  }
+  if (fx.miss) for (const i of ACTIONS) if (want[i]) want[i] = 0;
+  for (const i of new Set([...Object.keys(want), ...Object.keys(told)])) {
+    const v = want[i] || 0;
+    if (v !== (told[i] || 0)) { told[i] = v; sendInput(0, Number(i), v); }
+  }
+}
+
+const cursed = () => S.phase === "racing" && !needLoad && (!autoWanted() || lastScreen === "race");
+
+/* many times a second: the curses that come and go */
+let drawnKey = "";
+function effects() {
+  const on = cursed(), now = Date.now(), curses = on ? offer().curses : [];
+  let miss = false, blink = false, kick = 0;
+  if (on) {
+    if (!driveStart) beginDrive();
+    const t = now - driveStart - GRACE_MS;
+    if (t > 0) {
+      miss = curses.includes("misfire") && t % 5000 >= 4700;
+      blink = curses.includes("blink") && !S.wiped && t % 7000 >= 6600;
+      if (curses.includes("twitch")) {
+        if (now >= nextKick) {
+          kickDir = Math.random() < 0.5 ? -1 : 1;
+          kickUntil = now + 230;
+          nextKick = now + 3000 + Math.random() * 4000;
+        }
+        if (now < kickUntil) kick = kickDir;
+      }
+    }
+  }
+  fx = { crossed: curses.includes("crossed"), miss, kick };
+  if (sendInput) feed();
+  $("blackout").hidden = !blink;
+  $("banner").hidden = !(on && now - driveStart < GRACE_MS);
+  const key = on + ":" + S.wiped + ":" + curses.join() + ":" + innerWidth + "x" + innerHeight;
+  if (key !== drawnKey) { drawnKey = key; drawCurses(); }
+}
+
 /* ---------------- UI ---------------- */
 let confirmKey = null;
 
@@ -339,9 +649,9 @@ function action(fn, opts = {}) {
   buf = null; dirty = false;
   try {
     fn();
-    if (dirty) inject(buf);
+    if (dirty && ramBase === null) inject(buf);
     if (S.phase === "over") setProgress(null);
-    else if (opts.autosave) setProgress(new Uint8Array(ram()));
+    else if (opts.autosave) setProgress(grab());
   } catch (e) {
     S = JSON.parse(backup);
     S.note = "Error: " + e.message;
@@ -350,12 +660,28 @@ function action(fn, opts = {}) {
   saveRun();
   render();
 }
+/* anything that touches credits must happen while the menus own the memory */
+function inMenus(fn) {
+  return () => {
+    if (inGtMode()) return fn();
+    S.note = "Go to the GT mode menu first.";
+    render();
+  };
+}
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
   if (text !== undefined) n.textContent = text;
   if (cls) n.className = cls;
   return n;
+}
+function sees() {
+  if (layoutKnown === false) return "Manual mode: this emulator's memory cannot be read.";
+  if (ramBase === null) return "Looking for the game's memory...";
+  if (S.manual) return "Manual mode.";
+  const names = { gt: "GT mode", race: "race", title: "title screen", other: "something else",
+                  loading: "loading", unknown: "?" };
+  return "Sees: " + names[S.sig ? screen : "unknown"] + (inputSeen ? "  |  controls linked" : "");
 }
 function render() {
   const panel = $("panel"), keep = $("field") ? $("field").value : "";
@@ -390,10 +716,23 @@ function render() {
     add(c);
   };
   const offerCard = (o, label, fn) => card(o.event + " - " + o.track,
-    [["Car: " + o.need], ["Win bonus: " + fmt(o.bonus)],
+    [["One race. Car: " + o.need],
+     ["Win bonus: " + fmt(o.bonus) + " (the game pays " + fmt(o.pay[0]) + ")"],
      ...o.curses.map(id => [CURSES[id].name + ": " + CURSES[id].text, "curse"])], label, fn);
+  const autoToggle = () => {
+    if (S.sig && layoutKnown !== false)
+      button("Automatic race start: " + (S.manual ? "OFF" : "ON"),
+        () => action(() => { S.manual = !S.manual; lastScreen = "unknown"; }), "alt");
+  };
+  const visor = () => {
+    if (S.relics.wipe > 0 && !S.wiped && hasScreenCurse(offer()))
+      button("Use Visor Tear-off", () => action(() => { S.relics.wipe--; S.wiped = true; }), "alt");
+  };
 
   button("Back to the game", () => togglePanel(false), "alt");
+  const status = el("div", sees(), "muted");
+  status.id = "sees";
+  add(status);
 
   const inRun = ["draft", "briefing", "racing", "relic"].includes(S.phase);
   if (needLoad) {
@@ -401,11 +740,11 @@ function render() {
     add(el("div", S.note || "", "note"));
     button("Load my saved game", () => action(() => {
       inject(progress); needLoad = false; S.note = "Saved game loaded.";
+      // leaving in the middle of a race counts as quitting it
+      if (S.phase === "racing" && S.longDrive) S.forfeit = true;
     }));
     confirmButton("abandon", "Abandon run",
       () => action(() => { needLoad = false; S.phase = "licence"; S.note = "Run abandoned."; }));
-    drawCurses();
-    $("pill").textContent = "RESUME RUN";
     return;
   }
   if (inRun) {
@@ -414,16 +753,16 @@ function render() {
     buf = null;
     add(el("div", "FLOOR " + S.floor + "/" + floors() + (floorInfo().boss ? " (BOSS)" : "") +
       "   LIVES " + S.lives + "   WALLET " + money, "head"));
-    const held = Object.keys(RELICS).filter(id => S.relics[id])
+    const relics = Object.keys(RELICS).filter(id => S.relics[id])
       .map(id => RELICS[id].name + (S.relics[id] === true ? "" : " x" + S.relics[id]));
-    if (held.length) add(el("div", "Relics: " + held.join(", "), "muted"));
+    if (relics.length) add(el("div", "Relics: " + relics.join(", "), "muted"));
   }
   add(el("div", S.note || "", "note"));
 
   if (S.phase === "calibrate") {
     add(el("p", "1. In the game, pass at least the B licence in Simulation Mode. Buy no car."));
     add(el("p", "2. Save that as your clean state."));
-    add(el("p", "3. Type the credits the game shows now."));
+    add(el("p", "3. Stay in the GT mode menu and type the credits the game shows."));
     const i = field("Credits, e.g. 10000");
     button("Find my wallet", () => action(() => calibrate(i.value)));
   } else if (S.phase === "licence") {
@@ -436,34 +775,52 @@ function render() {
     button("B only (6 floors)", pick("B"));
     button("B + A (8 floors)", pick("A"));
     button("B + A + International A (10 floors)", pick("IA"));
+    autoToggle();
     button("Search for the wallet again",
-      () => action(() => { S.addrs = null; S.phase = "calibrate"; S.note = ""; }), "alt");
+      () => action(() => { S.addrs = S.sig = null; S.phase = "calibrate"; S.note = ""; }), "alt");
   } else if (S.phase === "driver") {
     add(el("p", clean ? "Picking a driver loads your clean state and sets your credits."
       : "No clean state saved. Picking a driver only overwrites your credits."));
-    for (const d of DRIVERS)
-      button(d.name + ": " + fmt(d.money) + " credits, " + d.lives + " lives",
-        () => action(() => newRun(d), { autosave: true }));
+    for (const d of DRIVERS) {
+      const go = () => action(() => newRun(d), { autosave: true });
+      button(d.name + ": " + fmt(d.money) + " credits, " + d.lives + " lives", clean ? go : inMenus(go));
+    }
   } else if (S.phase === "draft") {
-    S.offers.forEach((o, i) => offerCard(o, "Take this race",
-      () => action(() => { S.pick = i; S.phase = "briefing"; S.note = "Set up this race in the game."; })));
+    S.offers.forEach((o, i) => offerCard(o, "Take this race", () => action(() => {
+      S.pick = i; S.phase = "briefing";
+      S.note = autoWanted() ? "Set it up in the game and drive. The curses start by themselves."
+        : "Set up this race in the game.";
+    }, { autosave: true })));
     if (S.relics.reroll > 0)
       button("Use Scout Report (reroll)", () => action(() => { S.relics.reroll--; makeOffers(); }), "alt");
   } else if (S.phase === "briefing") {
-    offerCard(S.offers[S.pick]);
-    add(el("p", "Tap LOCK IN just before you start the race."));
-    button("LOCK IN", () => { action(startRace, { autosave: true }); if (S.phase === "racing") togglePanel(false); });
+    offerCard(offer());
+    if (autoWanted()) {
+      add(el("p", "Your next drive is the race: do not qualify, test drive or take a licence test first. Drive only this one race."));
+    } else {
+      add(el("p", "Tap LOCK IN just before you start the race."));
+      button("LOCK IN", () => {
+        action(() => startRace(wallet()), { autosave: true });
+        if (S.phase === "racing") togglePanel(false);
+      });
+    }
+    visor();
+    autoToggle();
   } else if (S.phase === "racing") {
-    offerCard(S.offers[S.pick]);
-    const report = place => () => action(() => result(place), { autosave: true });
-    button("I finished 1st", report(1));
-    button(floorInfo().boss ? "2nd or 3rd (a loss on a boss floor)" : "2nd or 3rd", report(2));
-    button("4th or worse, or I quit", report(4));
-    if (S.relics.wipe > 0 && !S.wiped && hasCurse(S.offers[S.pick], "boxes"))
-      button("Use Visor Tear-off", () => action(() => { S.relics.wipe--; S.wiped = true; }), "alt");
+    offerCard(offer());
+    if (autoWanted()) {
+      add(el("p", "Back in the GT mode menus, your result is read from your prize money."));
+      button("No prize money: count as failed", inMenus(() => finish(7)), "alt");
+    } else {
+      const report = place => () => action(() => result(place), { autosave: true });
+      button("I finished 1st", report(1));
+      button(floorInfo().boss ? "2nd or 3rd (a loss on a boss floor)" : "2nd or 3rd", report(2));
+      button("4th or worse, or I quit", report(4));
+    }
+    visor();
   } else if (S.phase === "relic") {
     S.relicOffer.forEach((id, i) => card(RELICS[id].name, [[RELICS[id].text]], "Take",
-      () => action(() => takeRelic(i), { autosave: true })));
+      inMenus(() => action(() => takeRelic(i), { autosave: true }))));
   } else {
     add(el("p", "Best floor so far: " + (S.best || 0)));
     button("New run", () => action(() => { S.phase = "licence"; S.note = ""; }));
@@ -489,38 +846,71 @@ function render() {
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen().catch(() => {});
     }, "alt");
-
-  drawCurses();
-  $("pill").textContent = inRun
-    ? (S.phase === "racing" ? "REPORT" : "RUN") + "  F" + S.floor + "/" + floors() + "  ♥" + S.lives
-    : S.phase === "over" ? "RUN OVER" : "ROGUELIKE";
 }
 
 function togglePanel(open) {
   $("panel").hidden = !open;
   if (open) render();
 }
+function updateStatus() {
+  const inRun = ["draft", "briefing", "racing", "relic"].includes(S.phase);
+  $("pill").textContent = needLoad ? "RESUME RUN" : inRun
+    ? (S.phase === "racing" ? (autoWanted() ? "RACING" : "REPORT") : S.phase === "briefing" ? "NEXT RACE" : "RUN") +
+      "  F" + S.floor + "/" + floors() + "  ♥" + S.lives
+    : S.phase === "over" ? "RUN OVER" : "ROGUELIKE";
+  if ($("sees")) $("sees").textContent = sees();
+}
 
 /* curses cover the 4:3 picture, which the emulator centres in its box */
 function drawCurses() {
-  const layer = $("curses"), r = $("gamewrap").getBoundingClientRect();
+  const layer = $("curses"), marks = $("marks"), r = $("gamewrap").getBoundingClientRect();
   const w = Math.min(r.width, r.height * 4 / 3), h = w * 3 / 4;
   layer.style.left = (r.width - w) / 2 + "px";
   layer.style.top = (r.height - h) / 2 + "px";
   layer.style.width = w + "px";
   layer.style.height = h + "px";
-  layer.textContent = "";
-  const racing = S.phase === "racing";
-  if (racing && !S.wiped) {
-    for (const id of S.offers[S.pick].curses) {
+  marks.textContent = "";
+  const on = cursed();
+  if (on && !S.wiped) {
+    for (const id of offer().curses) {
       for (const [x, y, bw, bh] of CURSES[id].boxes || []) {
         const d = el("div", undefined, CURSES[id].cls);
         d.style.cssText = "left:" + x + "%;top:" + y + "%;width:" + bw + "%;height:" + bh + "%";
-        layer.append(d);
+        marks.append(d);
       }
     }
   }
-  $("rotate").hidden = !(racing && innerHeight > innerWidth);
+  $("banner").textContent = on ? "CURSES ARE LIVE: " + offer().curses.map(id => CURSES[id].name).join(", ") : "";
+  $("rotate").hidden = !(on && innerHeight > innerWidth);
+}
+
+/* ---------------- the clock ---------------- */
+let lastFrame = null, waited = 0;
+function elapsedFrames() {
+  let n = 0;
+  try { n = gm().getFrameNum(); } catch (e) {}
+  if (n > 0) {   // counts only frames the game really ran
+    const d = lastFrame === null ? 0 : Math.max(0, Math.min(120, n - lastFrame));
+    lastFrame = n;
+    return d;
+  }
+  return window.EJS_emulator.paused || document.hidden ? 0 : 15;
+}
+function tick() {
+  hookInput();
+  const frames = elapsedFrames();
+  if (ramBase === null) {
+    // look every few seconds until the game has loaded
+    if (layoutKnown !== false && waited++ % 12 === 4) {
+      try { locateRam(); } catch (e) {}
+    }
+  } else watch(frames);
+  updateStatus();
+}
+function startWatching() {
+  hookInput();
+  setInterval(tick, 250);
+  setInterval(effects, 50);
 }
 
 /* ---------------- start-up ---------------- */
@@ -557,7 +947,9 @@ $("boot").onclick = async () => {
     EJS_onGameStart: () => {
       $("pill").hidden = false;
       needLoad = !!progress && ["draft", "briefing", "racing", "relic"].includes(S.phase);
+      startWatching();
       togglePanel(true);
+      updateStatus();
     },
   });
   if (bios) window.EJS_biosUrl = bios;
